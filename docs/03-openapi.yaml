@@ -1,0 +1,441 @@
+openapi: 3.1.0
+
+info:
+  title: 選課前學分試算 API
+  version: 1.0.0
+  description: |
+    讓學生在選課前比較修課前後的畢業進度，並查看每門課的學分算到哪個門檻。
+
+    狀態：Design Only（尚未實作）。業務規則編號（BR-xx）請見 01-requirements.md。
+
+servers:
+  - url: http://localhost:8000
+    description: 預留的本機開發位址，目前沒有可執行的服務
+
+tags:
+  - name: Courses
+    description: 課程目錄（唯讀）
+  - name: Course Selections
+    description: 已修與預計修的選課紀錄
+  - name: Graduation Progress
+    description: 由選課紀錄計算的畢業進度（唯讀）
+
+paths:
+  /courses:
+    get:
+      tags: [Courses]
+      operationId: listCourses
+      summary: 查詢課程目錄
+      description: 對應 FR-01。沒有符合的課程時，回傳空的 items。
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: 依課程類別篩選；未提供時回傳全部課程
+          schema:
+            $ref: '#/components/schemas/CourseCategory'
+      responses:
+        '200':
+          description: 查詢成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseList'
+              example:
+                items:
+                  - courseId: COM-001
+                    name: 分散式系統
+                    credits: 3
+                    category: COMMON
+                    countsTowardGraduation: true
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+
+  /course-selections:
+    post:
+      tags: [Course Selections]
+      operationId: createCourseSelection
+      summary: 加入一門已修或預計修的課程
+      description: 對應 FR-02。課名、學分與類別由課程目錄決定（BR-01）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CourseSelectionCreate'
+            example:
+              courseId: COM-001
+              status: PLANNED
+      responses:
+        '201':
+          description: 加入成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseSelection'
+              example:
+                selectionId: 3f2b8c1e-5d47-4a90-9c36-7e1d2f8a4b05
+                courseId: COM-001
+                status: PLANNED
+                createdAt: '2026-12-22T10:00:00+08:00'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          description: 該課程已有選課紀錄，不論狀態為何（BR-02）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: COURSE_ALREADY_SELECTED
+                message: 這門課已經加入，請先移除原紀錄再重新加入。
+        '422':
+          description: 請求格式正確，但目錄中沒有指定的課程
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: COURSE_NOT_FOUND
+                message: 課程目錄中找不到這門課。
+
+  /course-selections/{selectionId}:
+    delete:
+      tags: [Course Selections]
+      operationId: deleteCourseSelection
+      summary: 移除一筆選課紀錄
+      description: 對應 FR-03。
+      parameters:
+        - name: selectionId
+          in: path
+          required: true
+          description: 選課紀錄識別碼
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: 移除成功，沒有 Response Body
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: 找不到指定的選課紀錄
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: SELECTION_NOT_FOUND
+                message: 找不到這筆選課紀錄。
+
+  /graduation-progress:
+    get:
+      tags: [Graduation Progress]
+      operationId: getGraduationProgress
+      summary: 比較目前與試算後的畢業進度
+      description: |
+        對應 FR-04、FR-05。進度在每次查詢時計算，不儲存。
+        沒有任何選課紀錄時仍回傳 200，採計學分為 0。
+      responses:
+        '200':
+          description: 查詢成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraduationProgress'
+              examples:
+                scenario:
+                  summary: Requirements 第 4 節情境（courseAllocations 僅節錄兩門課）
+                  value:
+                    current:
+                      selectedModule: APPLICATION_MODULE
+                      modules:
+                        - { module: APPLICATION_MODULE, requiredCredits: 15, totalCredits: 12, gapCredits: 3 }
+                        - { module: TECHNOLOGY_MODULE, requiredCredits: 15, totalCredits: 3, gapCredits: 12 }
+                      requiredCredits: 128
+                      countedCredits: 103
+                      gapCredits: 25
+                      isSatisfied: false
+                      requirements:
+                        - { type: REQUIRED, requiredCredits: 90, countedCredits: 76, gapCredits: 14, isSatisfied: false }
+                        - { type: COMMON, requiredCredits: 14, countedCredits: 12, gapCredits: 2, isSatisfied: false }
+                        - { type: MODULE, requiredCredits: 15, countedCredits: 12, gapCredits: 3, isSatisfied: false }
+                        - { type: OTHER, requiredCredits: 9, countedCredits: 3, gapCredits: 6, isSatisfied: false }
+                    projected:
+                      selectedModule: APPLICATION_MODULE
+                      modules:
+                        - { module: APPLICATION_MODULE, requiredCredits: 15, totalCredits: 15, gapCredits: 0 }
+                        - { module: TECHNOLOGY_MODULE, requiredCredits: 15, totalCredits: 3, gapCredits: 12 }
+                      requiredCredits: 128
+                      countedCredits: 112
+                      gapCredits: 16
+                      isSatisfied: false
+                      requirements:
+                        - { type: REQUIRED, requiredCredits: 90, countedCredits: 79, gapCredits: 11, isSatisfied: false }
+                        - { type: COMMON, requiredCredits: 14, countedCredits: 14, gapCredits: 0, isSatisfied: true }
+                        - { type: MODULE, requiredCredits: 15, countedCredits: 15, gapCredits: 0, isSatisfied: true }
+                        - { type: OTHER, requiredCredits: 9, countedCredits: 4, gapCredits: 5, isSatisfied: false }
+                    courseAllocations:
+                      - selectionId: 3f2b8c1e-5d47-4a90-9c36-7e1d2f8a4b05
+                        courseId: COM-001
+                        courseName: 分散式系統
+                        credits: 3
+                        status: PLANNED
+                        allocations:
+                          - { requirementType: COMMON, credits: 2 }
+                          - { requirementType: OTHER, credits: 1 }
+                        uncountedCredits: 0
+                      - selectionId: a81d6e42-0c9b-4f75-8b13-52c7e9d04f6a
+                        courseId: APP-002
+                        courseName: 電子商務
+                        credits: 3
+                        status: PLANNED
+                        allocations:
+                          - { requirementType: MODULE, credits: 3 }
+                        uncountedCredits: 0
+                empty:
+                  summary: 沒有任何選課紀錄（AC-14）
+                  value:
+                    current: &emptySnapshot
+                      selectedModule: APPLICATION_MODULE
+                      modules:
+                        - { module: APPLICATION_MODULE, requiredCredits: 15, totalCredits: 0, gapCredits: 15 }
+                        - { module: TECHNOLOGY_MODULE, requiredCredits: 15, totalCredits: 0, gapCredits: 15 }
+                      requiredCredits: 128
+                      countedCredits: 0
+                      gapCredits: 128
+                      isSatisfied: false
+                      requirements:
+                        - { type: REQUIRED, requiredCredits: 90, countedCredits: 0, gapCredits: 90, isSatisfied: false }
+                        - { type: COMMON, requiredCredits: 14, countedCredits: 0, gapCredits: 14, isSatisfied: false }
+                        - { type: MODULE, requiredCredits: 15, countedCredits: 0, gapCredits: 15, isSatisfied: false }
+                        - { type: OTHER, requiredCredits: 9, countedCredits: 0, gapCredits: 9, isSatisfied: false }
+                    projected: *emptySnapshot
+                    courseAllocations: []
+
+components:
+  responses:
+    InvalidRequest:
+      description: 參數或 Request Body 不符合規格
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST
+            message: 請求內容不符合規格，請檢查欄位與列舉值。
+
+  schemas:
+    CourseCategory:
+      type: string
+      description: |
+        課程本身的分類：REQUIRED 必修、COMMON 共同課程、
+        APPLICATION_MODULE 資訊應用模組、TECHNOLOGY_MODULE 資訊技術模組、
+        EXTERNAL 認可外系課程
+      enum: [REQUIRED, COMMON, APPLICATION_MODULE, TECHNOLOGY_MODULE, EXTERNAL]
+
+    SelectionStatus:
+      type: string
+      description: COMPLETED 已修、PLANNED 預計修
+      enum: [COMPLETED, PLANNED]
+
+    RequirementType:
+      type: string
+      description: 學分計入的門檻：REQUIRED 必修、COMMON 共同課程、MODULE 模組擇一、OTHER 其他
+      enum: [REQUIRED, COMMON, MODULE, OTHER]
+
+    ModuleCategory:
+      type: string
+      description: 採計模組；兩個模組學分相同時為 APPLICATION_MODULE（BR-07）
+      enum: [APPLICATION_MODULE, TECHNOLOGY_MODULE]
+
+    Credits:
+      type: number
+      description: 學分數，以 0.5 為最小單位（BR-04）
+      minimum: 0
+      multipleOf: 0.5
+
+    Course:
+      type: object
+      required: [courseId, name, credits, category, countsTowardGraduation]
+      properties:
+        courseId:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        credits:
+          description: 課程學分，必須大於 0
+          exclusiveMinimum: 0
+          $ref: '#/components/schemas/Credits'
+        category:
+          $ref: '#/components/schemas/CourseCategory'
+        countsTowardGraduation:
+          type: boolean
+          description: 是否採計為畢業學分；false 時學分全部列為未採計（BR-10）
+
+    CourseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Course'
+
+    CourseSelectionCreate:
+      type: object
+      description: 只接受課程與狀態，不可自行指定類別或學分（BR-01）
+      additionalProperties: false
+      required: [courseId, status]
+      properties:
+        courseId:
+          type: string
+          minLength: 1
+        status:
+          $ref: '#/components/schemas/SelectionStatus'
+
+    CourseSelection:
+      type: object
+      required: [selectionId, courseId, status, createdAt]
+      properties:
+        selectionId:
+          type: string
+          format: uuid
+        courseId:
+          type: string
+          minLength: 1
+        status:
+          $ref: '#/components/schemas/SelectionStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: 加入時間，用於決定同狀態課程的分配順序；時間相同時依 selectionId 排序（BR-11）
+
+    RequirementProgress:
+      type: object
+      required: [type, requiredCredits, countedCredits, gapCredits, isSatisfied]
+      properties:
+        type:
+          $ref: '#/components/schemas/RequirementType'
+        requiredCredits:
+          $ref: '#/components/schemas/Credits'
+        countedCredits:
+          $ref: '#/components/schemas/Credits'
+        gapCredits:
+          $ref: '#/components/schemas/Credits'
+        isSatisfied:
+          type: boolean
+          description: gapCredits 為 0 時是 true（BR-12）
+
+    ModuleProgress:
+      type: object
+      required: [module, requiredCredits, totalCredits, gapCredits]
+      properties:
+        module:
+          $ref: '#/components/schemas/ModuleCategory'
+        requiredCredits:
+          $ref: '#/components/schemas/Credits'
+        totalCredits:
+          description: 該模組可採計學分的加總，不套用上限
+          $ref: '#/components/schemas/Credits'
+        gapCredits:
+          description: 距離 requiredCredits 的缺口，最小為 0
+          $ref: '#/components/schemas/Credits'
+
+    ProgressSnapshot:
+      type: object
+      required: [selectedModule, modules, requiredCredits, countedCredits, gapCredits, isSatisfied, requirements]
+      properties:
+        selectedModule:
+          $ref: '#/components/schemas/ModuleCategory'
+        modules:
+          type: array
+          description: 固定兩項，依 APPLICATION_MODULE、TECHNOLOGY_MODULE 排列；只供比較，不重複計入合計（BR-13）
+          minItems: 2
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/ModuleProgress'
+        requiredCredits:
+          $ref: '#/components/schemas/Credits'
+        countedCredits:
+          $ref: '#/components/schemas/Credits'
+        gapCredits:
+          $ref: '#/components/schemas/Credits'
+        isSatisfied:
+          type: boolean
+          description: 四項門檻都達成時是 true（BR-06）
+        requirements:
+          type: array
+          description: 固定四項，依 REQUIRED、COMMON、MODULE、OTHER 排列
+          minItems: 4
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/RequirementProgress'
+
+    CreditAllocation:
+      type: object
+      required: [requirementType, credits]
+      properties:
+        requirementType:
+          $ref: '#/components/schemas/RequirementType'
+        credits:
+          $ref: '#/components/schemas/Credits'
+
+    CourseAllocation:
+      type: object
+      description: allocations 的學分加上 uncountedCredits，等於該課程的 credits
+      required: [selectionId, courseId, courseName, credits, status, allocations, uncountedCredits]
+      properties:
+        selectionId:
+          type: string
+          format: uuid
+        courseId:
+          type: string
+          minLength: 1
+        courseName:
+          type: string
+          minLength: 1
+        credits:
+          description: 課程學分，必須大於 0
+          exclusiveMinimum: 0
+          $ref: '#/components/schemas/Credits'
+        status:
+          $ref: '#/components/schemas/SelectionStatus'
+        allocations:
+          type: array
+          description: 學分計入的門檻；全部未採計時為空陣列
+          items:
+            $ref: '#/components/schemas/CreditAllocation'
+        uncountedCredits:
+          $ref: '#/components/schemas/Credits'
+
+    GraduationProgress:
+      type: object
+      required: [current, projected, courseAllocations]
+      properties:
+        current:
+          description: 只計算已修課程（BR-05）
+          $ref: '#/components/schemas/ProgressSnapshot'
+        projected:
+          description: 計算已修與預計修課程（BR-05）
+          $ref: '#/components/schemas/ProgressSnapshot'
+        courseAllocations:
+          type: array
+          description: 每門已加入課程在 projected 中的學分去向，依 BR-11 的分配順序排列
+          items:
+            $ref: '#/components/schemas/CourseAllocation'
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 供程式判斷的固定代碼
+          enum: [INVALID_REQUEST, COURSE_ALREADY_SELECTED, COURSE_NOT_FOUND, SELECTION_NOT_FOUND]
+        message:
+          type: string
+          description: 給使用者看的說明
+          minLength: 1
